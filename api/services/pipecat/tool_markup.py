@@ -48,6 +48,11 @@ TOOL_MARKUP_PATTERNS = [
     # (cut_off.py). A model copies its own previous turns, so it may write
     # the marker into a reply; it is never speech.
     rf"\s*—?\s*{re.escape(CUT_OFF_MARKER)}",
+    # A tool's or a step's snake_case name in square brackets (Harkbell T-709):
+    # "[leave_a_message]" is never speech. A one-word name is left to the LLM
+    # service, which runs a step written that way as the step (minimax_llm.py),
+    # and to the voice, which reads a one-word tag as a direction.
+    r"\[\s*[a-z][a-z0-9]*(?:_[a-z0-9]+)+\s*\]",
 ]
 
 

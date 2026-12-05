@@ -57,6 +57,17 @@ which a caller would hear. ``spoken_reasoning.py`` drops it a sentence at a
 time before it reaches the speech service, and ``greeting_repeats.py`` keeps
 a later reply from saying the call's greeting again.
 
+And one thing about a step (Harkbell T-709). Now and then DeepSeek writes the
+step it means to take as its whole reply, in a voice tag's square brackets —
+"[booking]" — instead of calling it: twice on staging nail and lash calls, where
+the caller heard nothing and the call stayed on the greeting until they asked
+"Hello? Are you there?". A response that opens with a bracketed name is held
+until it is more than that; when the whole response was one bracketed name of a
+step transition this response was offered, it is handed to Pipecat as that
+call, with no words. Only a transition: its arguments are always empty, and a
+name in brackets that is anything else — a voice tag, a tool with parameters,
+a hang-up — is said or dropped as before.
+
 The guard above sees only the streaming request. The engine also calls the
 model without streaming (`run_inference`: variable extraction, dispositions,
 answer classification), and staging run 4102 hung on `.8` with the stream
@@ -140,6 +151,10 @@ _OPENER_ANYWHERE = re.compile(
 # completes: "<func", "{", '{ "na', "`", "``". Held back, never dropped.
 _PARTIAL_OPENER_AT_END = re.compile(r'(?:<[\w:]*|\{\s*(?:"[a-z_]*"?\s*)?|`{1,2})$')
 _FENCE_TAG = re.compile(r"```([\w-]*)")
+# Harkbell T-709: a step's name in a voice tag's brackets, as a whole response,
+# and the start of one a later chunk may finish.
+_BRACKETED_NAME_ALONE = re.compile(r"\s*\[\s*([a-z][a-z0-9_]*)\s*\]\s*")
+_BRACKETED_NAME_SO_FAR = re.compile(r"\[\s*[a-z0-9_]*\s*\]?\s*")
 _WRITTEN_JSON_CALL = re.compile(r'\{\s*"(?:name|arguments|parameters)"\s*:')
 
 
@@ -346,6 +361,10 @@ class HarkbellMiniMaxLLMService(MiniMaxLLMService):
         if any(opener.startswith(head) for opener in _OPENERS) or _PARTIAL_OPENER_AT_END.fullmatch(head):
             # "<", "<func", "<tool_c", "{", '{\n  "na', "`" — could still become an opener.
             return None
+        if _BRACKETED_NAME_SO_FAR.fullmatch(head):
+            # "[", "[book", "[booking]" — a voice tag the next chunk's words
+            # follow, or a step written as the whole reply (T-709).
+            return None
         self._markup_state = _MarkupState.PASS
         buffered, self._markup_buffer = self._markup_buffer, ""
         return self._pass_through(buffered)
@@ -364,6 +383,19 @@ class HarkbellMiniMaxLLMService(MiniMaxLLMService):
         # anything, never is.
         stripped = held.strip()
         return "" if not stripped or stripped.startswith("`") else held
+
+    def _written_step(self, held: str, context: LLMContext | None) -> str | None:
+        """The step transition a whole response wrote as "[name]", or None (T-709)."""
+        found = _BRACKETED_NAME_ALONE.fullmatch(held)
+        if found is None:
+            return None
+        name = found.group(1)
+        offered = _offered_tool_names(context)
+        if offered is not None and name not in offered:
+            return None
+        if not self.has_function(name) or not self._function_is_node_transition(name):
+            return None
+        return name
 
     def _written_calls_to_run(self, context: LLMContext | None) -> list[tuple[str, dict]]:
         if self._markup_state != _MarkupState.DROP or self._saw_structured_call:
@@ -574,7 +606,13 @@ class HarkbellMiniMaxLLMService(MiniMaxLLMService):
                             self._said_something = True
                 yield chunk
             held = self._held_text()
-            if held:
+            step = self._written_step(held, context)
+            if step is not None:
+                # Never words: the caller would hear a tag, or nothing.
+                if not self._saw_structured_call:
+                    logger.warning(f"The model wrote the step {step!r} as its reply; taking it")
+                    yield _tool_call_chunk(0, step, {})
+            elif held:
                 yield _content_chunk(held)
             for index, (name, arguments) in enumerate(self._written_calls_to_run(context)):
                 yield _tool_call_chunk(index, name, arguments)

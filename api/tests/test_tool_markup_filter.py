@@ -94,3 +94,16 @@ def test_words_around_a_fence_are_kept():
     assert run('Sure.\n```json\n{"name": "end_call", "arguments": {}}\n```') == "Sure."
     assert run("```\nSure, tomorrow at seven.\n```") == "Sure, tomorrow at seven."
     assert run("```Sure thing") == "Sure thing"
+
+
+# Harkbell T-709: a step's or a tool's snake_case name in square brackets.
+def test_a_bracketed_tool_name_is_never_said():
+    assert run("[leave_a_message]") == ""
+    said = run("Sure — [take_message] one moment.")
+    assert "take_message" not in said
+    assert said.startswith("Sure —") and said.endswith("one moment.")
+
+
+def test_a_voice_tag_and_a_bracketed_note_are_left_alone():
+    assert run("[warmly] Got it.") == "[warmly] Got it."
+    assert run("[Photo] sent") == "[Photo] sent"

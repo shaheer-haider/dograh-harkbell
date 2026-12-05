@@ -348,3 +348,89 @@ def test_every_request_from_the_service_is_bounded():
     service = HarkbellMiniMaxLLMService(api_key="test-key", base_url="http://127.0.0.1:9/v1")
     assert service._client.timeout == module.REQUEST_TIMEOUT
     assert module.REQUEST_TIMEOUT.read == 20.0 and module.REQUEST_TIMEOUT.connect == 5.0
+
+
+# Harkbell T-709: DeepSeek wrote the step it meant to take as its whole reply,
+# "[booking]", on two staging nail and lash calls (b1-nl nl-mom-12yo-nails,
+# r2-nl nl-regular-gel-fill). The caller heard nothing and the call stayed on
+# the greeting until they asked "Hello? Are you there?".
+
+
+async def _step_run(pieces: list[str], *, offered=("booking", "end_call"), structured=False):
+    service = _service()
+    service.register_function("booking", AsyncMock(), is_node_transition=True)
+    service.register_function("end_call", AsyncMock())
+    service.register_function("take_message", AsyncMock())
+    visible, calls = [], []
+
+    async def stream():
+        for piece in pieces:
+            yield _chunk(piece)
+        if structured:
+            chunk = _chunk(None)
+            chunk.choices[0].delta.tool_calls = [MagicMock()]
+            yield chunk
+
+    async for chunk in service._drop_tool_markup(stream(), _context(*offered)):
+        delta = chunk.choices[0].delta
+        if delta.content:
+            visible.append(delta.content)
+        if delta.tool_calls and not structured:
+            call = delta.tool_calls[0]
+            calls.append((call.index, call.function.name, json.loads(call.function.arguments)))
+    return "".join(visible), calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pieces", [["[booking]"], ["[", "book", "ing]"], [" [ booking ] "], ["[booking", "]\n"]])
+async def test_a_step_written_in_brackets_says_nothing_and_is_taken(pieces):
+    assert await _step_run(pieces) == ("", [(0, "booking", {})])
+
+
+@pytest.mark.asyncio
+async def test_a_step_written_beside_a_structured_call_is_only_dropped():
+    assert await _step_run(["[booking]"], structured=True) == ("", [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pieces, offered",
+    [
+        # Not a step: a hang-up is never run for words the model did not say.
+        (["[end_call]"], ("booking", "end_call")),
+        # A tool with parameters, written bare, is not a call either.
+        (["[take_message]"], ("booking", "take_message")),
+        # A step this response was not offered.
+        (["[booking]"], ("end_call",)),
+        # A voice tag on its own.
+        (["[warmly]"], ("booking",)),
+    ],
+)
+async def test_a_bracketed_name_that_is_not_an_offered_step_is_said_as_before(pieces, offered):
+    assert await _step_run(pieces, offered=offered) == ("".join(pieces), [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pieces",
+    [["[warmly] ", "Got it — Saturday at ten."], ["[booking]", " Sure, let me look."], ["[sympathetic] I'm sorry."]],
+)
+async def test_a_bracketed_name_with_words_after_it_is_said_as_before(pieces):
+    assert await _step_run(pieces) == ("".join(pieces), [])
+
+
+@pytest.mark.asyncio
+async def test_pipecat_takes_the_written_step_through_its_own_tool_path():
+    service = _service()
+    service.register_function("booking", AsyncMock(), is_node_transition=True)
+    service._run_or_defer_function_calls = AsyncMock()
+
+    async def completions(self, context):
+        return _stream(["[booking]"])
+
+    with patch.object(MiniMaxLLMService, "get_chat_completions", completions):
+        await service._process_context(_context("booking"))
+
+    calls = service._run_or_defer_function_calls.await_args.args[0]
+    assert [(c.function_name, c.arguments) for c in calls] == [("booking", {})]
+    assert service._run_or_defer_function_calls.await_args.kwargs["text_generated"] is False
