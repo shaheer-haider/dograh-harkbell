@@ -21,6 +21,7 @@ a guess at it would be worse than the model's.
 import re
 
 from loguru import logger
+from api.services.call_privacy import redact_for_log
 
 _DIGIT_WORDS = {
     "zero": "0",
@@ -200,6 +201,6 @@ class ReadBackGuard:
             out = out[:start] + spoken + out[end:]
             self.corrected.append((read, heard))
             logger.warning(
-                f"Read-back {read} is not what the caller was heard saying; saying {heard} instead"
+                f"Read-back {redact_for_log(read)} is not what the caller was heard saying; saying {redact_for_log(heard)} instead"
             )
         return out

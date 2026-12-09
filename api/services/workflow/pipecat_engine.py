@@ -35,6 +35,7 @@ from api.errors.failure import (
     log_failure,
 )
 from api.schemas.workflow_configurations import CallDispositionOption
+from api.services.call_privacy import redact_for_log
 from api.services.pipecat.audio_playback import play_audio
 from api.services.pipecat.call_monitor_processor import CallMonitorProcessor
 from api.services.pipecat.greeting import GreetingController
@@ -450,7 +451,7 @@ class PipecatEngine:
             logger.info(
                 f"Function: {name} -> transitioning to node: {transition_to_node}"
             )
-            logger.info(f"Arguments: {function_call_params.arguments}")
+            logger.info(f"Arguments: {redact_for_log(function_call_params.arguments)}")
 
             try:
                 # Perform variable extraction before transitioning to new node
@@ -613,7 +614,7 @@ class PipecatEngine:
 
         async def retrieve_kb_func(function_call_params: FunctionCallParams) -> None:
             logger.info("LLM Function Call EXECUTED: retrieve_from_knowledge_base")
-            logger.info(f"Arguments: {function_call_params.arguments}")
+            logger.info(f"Arguments: {redact_for_log(function_call_params.arguments)}")
 
             try:
                 query = function_call_params.arguments.get("query", "")
@@ -701,7 +702,7 @@ class PipecatEngine:
                     logger.warning(
                         f"Variable extraction for node {node.name} returned "
                         f"{type(extracted_data).__name__} instead of dict, "
-                        f"skipping update. Data: {extracted_data}"
+                        f"skipping update. Data: {redact_for_log(extracted_data)}"
                     )
                     return None
                 requested_names = {variable.name for variable in extraction_variables}

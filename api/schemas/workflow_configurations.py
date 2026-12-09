@@ -200,6 +200,15 @@ class WorkflowConfigurationDefaults(BaseModel):
         DEFAULT_TURN_STOP_STRATEGY
     )
     dictionary: str = ""
+    store_call_artifacts: bool = Field(
+        default=True,
+        description=(
+            "False keeps nothing about the workflow's calls: no recording, no "
+            "transcript, no tool arguments or extracted answers, and no QA, "
+            "integration or webhook after the call. Usage, duration and status "
+            "are still recorded."
+        ),
+    )
     context_compaction_enabled: bool = DEFAULT_CONTEXT_COMPACTION_ENABLED
     tts_cache_enabled: bool = Field(
         default=False,

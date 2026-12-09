@@ -19,6 +19,10 @@ from api.schemas.workflow_configurations import (
     WorkflowConfigurationDefaults,
 )
 from api.services.call_concurrency import call_concurrency
+from api.services.call_privacy import (
+    set_current_run_unstored,
+    store_call_artifacts_enabled,
+)
 from api.services.configuration.registry import ServiceProviders
 from api.services.integrations import (
     IntegrationRuntimeContext,
@@ -744,6 +748,12 @@ async def _run_pipeline_impl(
         transcript_config.get("include_end_timestamps", False)
     )
 
+    # Harkbell: a workflow can opt out of keeping anything about its calls
+    # (api/services/call_privacy.py). Decided here, before any task is created,
+    # so the log redaction below reaches every task the call spawns.
+    store_call_artifacts = store_call_artifacts_enabled(run_configs)
+    set_current_run_unstored(not store_call_artifacts)
+
     if run_configs:
         if "max_call_duration" in run_configs:
             max_call_duration_seconds = run_configs["max_call_duration"]
@@ -880,7 +890,9 @@ async def _run_pipeline_impl(
     )
 
     # Create in-memory logs buffer early so it can be used by engine callbacks
-    in_memory_logs_buffer = InMemoryLogsBuffer(workflow_run_id)
+    in_memory_logs_buffer = InMemoryLogsBuffer(
+        workflow_run_id, store_content=store_call_artifacts
+    )
 
     # Create node transition callback (always logs to buffer, optionally streams to WS)
     ws_sender = get_ws_sender(workflow_run_id)
@@ -976,16 +988,22 @@ async def _run_pipeline_impl(
     # Create pipeline components
     audio_buffer, context = create_pipeline_components(audio_config)
 
-    integration_runtime_sessions = create_runtime_sessions(
-        IntegrationRuntimeContext(
-            workflow_run_id=workflow_run_id,
-            workflow_run=workflow_run,
-            workflow_graph=workflow_graph,
-            run_definition=run_definition,
-            user_config=user_config,
-            is_realtime=is_realtime,
-            context_messages_provider=lambda: context.messages,
+    # Third-party runtime integrations stream the call's audio and text to
+    # their own service as it happens; a call that is not stored has none.
+    integration_runtime_sessions = (
+        create_runtime_sessions(
+            IntegrationRuntimeContext(
+                workflow_run_id=workflow_run_id,
+                workflow_run=workflow_run,
+                workflow_graph=workflow_graph,
+                run_definition=run_definition,
+                user_config=user_config,
+                is_realtime=is_realtime,
+                context_messages_provider=lambda: context.messages,
+            )
         )
+        if store_call_artifacts
+        else []
     )
 
     # Set the context, audio_config, and audio_buffer after creation
@@ -1233,11 +1251,15 @@ async def _run_pipeline_impl(
 
     from api.services.observability.call_events.runtime import create_session
 
-    call_events_session = await create_session(
-        organization_id=workflow.organization_id,
-        run_id=workflow_run_id,
-        workflow_id=workflow_id,
-        engine=engine,
+    call_events_session = (
+        await create_session(
+            organization_id=workflow.organization_id,
+            run_id=workflow_run_id,
+            workflow_id=workflow_id,
+            engine=engine,
+        )
+        if store_call_artifacts
+        else None
     )
     if call_events_session is not None:
         call_events_session.attach(
@@ -1383,9 +1405,13 @@ async def _run_pipeline_impl(
         integration_runtime_sessions=integration_runtime_sessions,
         call_events_session=call_events_session,
         include_transcript_end_timestamps=include_transcript_end_timestamps,
+        store_call_artifacts=store_call_artifacts,
     )
 
-    register_audio_data_handler(audio_buffer, workflow_run_id, in_memory_audio_buffer)
+    if store_call_artifacts:
+        register_audio_data_handler(
+            audio_buffer, workflow_run_id, in_memory_audio_buffer
+        )
 
     try:
         # Run the pipeline

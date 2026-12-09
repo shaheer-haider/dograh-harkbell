@@ -35,6 +35,7 @@ import re
 
 from loguru import logger
 
+from api.services.call_privacy import redact_for_log
 from api.services.pipecat.cut_off import CUT_OFF_MARKER
 from api.services.pipecat.greeting_repeats import GreetingRepeatGuard
 from api.services.pipecat.read_backs import ReadBackGuard
@@ -170,7 +171,7 @@ class SpokenReasoningFilter:
         if self._dropped:
             logger.warning(
                 "MiniMax spoke its own reasoning; dropped from the reply: "
-                f"{''.join(self._dropped)[:300]!r}"
+                f"{redact_for_log(''.join(self._dropped)[:300])!r}"
             )
             self._dropped = []
         return said

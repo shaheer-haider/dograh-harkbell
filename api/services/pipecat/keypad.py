@@ -36,6 +36,7 @@ from pipecat.turns.types import ProcessFrameResult
 from pipecat.turns.user_start import BaseUserTurnStartStrategy
 from pipecat.turns.user_stop import BaseUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
+from api.services.call_privacy import redact_for_log
 
 # What the agent reads for a keypress: "[keypad] 1", "[keypad] 12#". Workflow
 # prompts match on this text, so it is a contract and must not change casually.
@@ -88,7 +89,7 @@ class KeypadAggregator(DTMFAggregator):
         await super().process_frame(frame, direction)
         if isinstance(frame, UserMuteStoppedFrame) and self._held:
             held, self._held = self._held, ""
-            logger.info(f"Keypad entry released as the mute lifted: {held!r}")
+            logger.info(f"Keypad entry released as the mute lifted: {redact_for_log(held)!r}")
             in_progress = self._aggregation
             self._aggregation = held + in_progress
             # An entry still being typed carries the held digits out with it
@@ -98,7 +99,7 @@ class KeypadAggregator(DTMFAggregator):
 
     async def _handle_dtmf_frame(self, frame: InputDTMFFrame):
         digit = frame.button.value
-        logger.info(f"Keypad digit received: {digit!r}")
+        logger.info(f"Keypad digit received: {redact_for_log(digit)!r}")
         self._aggregation += digit
         if frame.button == self._termination_digit:
             await self._flush_aggregation()
@@ -111,9 +112,9 @@ class KeypadAggregator(DTMFAggregator):
         if self._user_muted:
             self._held += self._aggregation
             self._aggregation = ""
-            logger.info(f"Keypad entry held while the caller is muted: {self._held!r}")
+            logger.info(f"Keypad entry held while the caller is muted: {redact_for_log(self._held)!r}")
             return
-        logger.info(f"Keypad entry complete: {self._aggregation!r}")
+        logger.info(f"Keypad entry complete: {redact_for_log(self._aggregation)!r}")
         await super()._flush_aggregation()
 
 
@@ -190,7 +191,7 @@ def bind_realtime_keypad(user_aggregator) -> None:
         entry, strategy.last_entry = strategy.last_entry, None
         if not entry:
             return
-        logger.info(f"Keypad entry sent to the realtime model: {entry!r}")
+        logger.info(f"Keypad entry sent to the realtime model: {redact_for_log(entry)!r}")
         await aggregator.push_frame(
             LLMMessagesAppendFrame([{"role": "user", "content": entry}], run_llm=True)
         )

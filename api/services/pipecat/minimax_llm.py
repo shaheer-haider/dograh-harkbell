@@ -95,6 +95,7 @@ from openai.types.chat.chat_completion_chunk import (
     ChoiceDeltaToolCallFunction,
 )
 
+from api.services.call_privacy import redact_for_log
 from api.services.pipecat.greeting_repeats import (
     GreetingRepeatGuard,
     caller_has_spoken,
@@ -496,7 +497,7 @@ class HarkbellMiniMaxLLMService(MiniMaxLLMService):
                 if tool_names and rest.strip():
                     logger.info(
                         f"[run {run_id_var.get()}] the answer asked for no words beside "
-                        f"{sorted(tool_names)}; dropping {rest.strip()[:120]!r}"
+                        f"{sorted(tool_names)}; dropping {redact_for_log(rest.strip()[:120])!r}"
                     )
                     rest = ""
             if rest:
@@ -520,7 +521,7 @@ class HarkbellMiniMaxLLMService(MiniMaxLLMService):
             if reasks.is_reask:
                 logger.info(
                     f"[run {run}] re-ask {reasks.number} of {REASK_THRESHOLD}: "
-                    f"{reasks.spoken.strip()!r}"
+                    f"{redact_for_log(reasks.spoken.strip())!r}"
                 )
             return []
         held = "".join(reasks.held)
@@ -534,8 +535,8 @@ class HarkbellMiniMaxLLMService(MiniMaxLLMService):
         arguments = reasks.hand_off_arguments()
         logger.info(
             f"[run {run}] re-ask {reasks.number} of {REASK_THRESHOLD}: handing the "
-            f"call on through {COULD_NOT_UNDERSTAND}({arguments}) instead of saying "
-            f"{reasks.spoken.strip()!r}"
+            f"call on through {COULD_NOT_UNDERSTAND}({redact_for_log(arguments)}) instead of saying "
+            f"{redact_for_log(reasks.spoken.strip())!r}"
         )
         return [_tool_call_chunk(next_index, COULD_NOT_UNDERSTAND, arguments)]
 

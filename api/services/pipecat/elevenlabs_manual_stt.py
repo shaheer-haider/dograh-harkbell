@@ -54,6 +54,7 @@ from pipecat.frames.frames import (
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.elevenlabs.stt import CommitStrategy, ElevenLabsRealtimeSTTService
 
+from api.services.call_privacy import redact_for_log
 from api.services.pipecat.number_hold_turn_stop import unfinished_number
 from api.services.pipecat.transcript_commit import (
     TranscriptCommitHoldFrame,
@@ -190,7 +191,7 @@ class HarkbellElevenLabsRealtimeSTTService(ElevenLabsRealtimeSTTService):
             return
         logger.info(
             f"{self}: committing words the voice detector did not hear, "
-            f"{seconds}s after the last one: [{self._last_partial}]"
+            f"{seconds}s after the last one: [{redact_for_log(self._last_partial)}]"
         )
         await self._commit_heard()
 

@@ -34,6 +34,7 @@ import re
 
 from loguru import logger
 
+from api.services.call_privacy import redact_for_log
 from api.services.pipecat.cut_off import CUT_OFF_MARKER
 from api.services.pipecat.phrase_turn_start import normalize_transcript
 
@@ -135,7 +136,7 @@ class GreetingRepeatGuard:
         """The reply has ended: what to say when the re-greeting left nothing."""
         if self.dropped:
             logger.warning(
-                f"Dropped a repeat of the call's greeting: {' '.join(self.dropped)!r}"
+                f"Dropped a repeat of the call's greeting: {redact_for_log(' '.join(self.dropped))!r}"
             )
         if self.regreeting and not said_anything:
             return " ".join(self._questions)

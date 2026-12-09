@@ -114,11 +114,33 @@ class InMemoryRecordingBuffers:
         )
 
 
-class InMemoryLogsBuffer:
-    """Buffer real-time feedback events in memory during a call, then save to workflow run logs."""
+# Events that carry what was said or what a tool was given and returned. A
+# call that is not stored (``store_call_artifacts: false``) never lets these
+# into the buffer, so the words are not even held until the end of the call.
+CONTENT_EVENT_TYPES = frozenset(
+    {
+        RealtimeFeedbackType.USER_TRANSCRIPTION.value,
+        RealtimeFeedbackType.BOT_TEXT.value,
+        RealtimeFeedbackType.FUNCTION_CALL_START.value,
+        RealtimeFeedbackType.FUNCTION_CALL_END.value,
+    }
+)
 
-    def __init__(self, workflow_run_id: int):
+
+class InMemoryLogsBuffer:
+    """Buffer real-time feedback events in memory during a call, then save to workflow run logs.
+
+    With ``store_content=False`` the buffer drops the events in
+    ``CONTENT_EVENT_TYPES`` as they arrive and keeps the rest (node
+    transitions, latency, errors), which hold no words. It still remembers
+    that the caller spoke, because the call's ``user_speech`` tag is read
+    from that.
+    """
+
+    def __init__(self, workflow_run_id: int, *, store_content: bool = True):
         self._workflow_run_id = workflow_run_id
+        self._store_content = store_content
+        self._heard_user_speech = False
         self._events: List[dict] = []
         self._current_turn: Optional[int] = None
         self._current_node_id: Optional[str] = None
@@ -154,6 +176,15 @@ class InMemoryLogsBuffer:
         use_current_node: bool = True,
     ):
         """Append an immutable event with optional correlation metadata."""
+        if not self._store_content and event.get("type") in CONTENT_EVENT_TYPES:
+            payload = event.get("payload") or {}
+            if (
+                event.get("type") == RealtimeFeedbackType.USER_TRANSCRIPTION.value
+                and payload.get("final") is True
+                and payload.get("text")
+            ):
+                self._heard_user_speech = True
+            return
         if use_current_node:
             node_id = self._current_node_id if node_id is None else node_id
             node_name = self._current_node_name if node_name is None else node_name
@@ -181,6 +212,8 @@ class InMemoryLogsBuffer:
 
     def contains_user_speech(self) -> bool:
         """Return True if any final user transcription event has non-empty text."""
+        if self._heard_user_speech:
+            return True
         for event in self._events:
             if (
                 event.get("type") == RealtimeFeedbackType.USER_TRANSCRIPTION.value

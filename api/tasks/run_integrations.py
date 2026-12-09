@@ -20,6 +20,7 @@ from api.errors.failure import (
     classify_exception,
     log_failure,
 )
+from api.services.call_privacy import store_call_artifacts_enabled
 from api.services.integrations import (
     IntegrationCompletionContext,
     has_completion_handlers,
@@ -222,6 +223,18 @@ async def run_integrations_post_workflow_run(_ctx, workflow_run_id: int):
 
         if not workflow_definition:
             logger.debug("No workflow definition, skipping integrations")
+            return
+
+        # A workflow that stores nothing about its calls has nothing for QA to
+        # read back and nothing it may send on: QA grades the stored transcript,
+        # integrations and webhooks carry the run's context and recording links.
+        if not store_call_artifacts_enabled(
+            workflow_run.definition.workflow_configurations
+        ):
+            logger.info(
+                "Workflow does not store its calls "
+                "(store_call_artifacts=false), skipping QA, integrations and webhooks"
+            )
             return
 
         # Step 3: Extract integration nodes

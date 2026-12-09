@@ -99,6 +99,7 @@ from pipecat.turns.user_stop.turn_analyzer_user_turn_stop_strategy import (
     TurnAnalyzerUserTurnStopStrategy,
 )
 
+from api.services.call_privacy import redact_for_log
 from api.services.pipecat.transcript_commit import (
     TranscriptCommitHoldFrame,
     TranscriptCommitRequestFrame,
@@ -483,7 +484,7 @@ class NumberHoldTurnAnalyzerUserTurnStopStrategy(TurnAnalyzerUserTurnStopStrateg
             return
         logger.info(
             f"{self}: the words stopped {seconds:.1f}s ago and the analyzer still "
-            f"holds the turn; ending it: {self._heard()[-60:]!r}"
+            f"holds the turn; ending it: {redact_for_log(self._heard()[-60:])!r}"
         )
         self._turn_complete = True
         await self._maybe_trigger_user_turn_stopped()

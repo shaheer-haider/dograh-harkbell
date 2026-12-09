@@ -14,6 +14,7 @@ from opentelemetry import trace
 from pipecat.utils.tracing.langfuse_helpers import mark_trace_public
 
 from api.db import db_client
+from api.services.call_privacy import redact_for_log
 from api.services.gen_ai import build_embedding_service
 from api.services.pipecat.tracing_config import ensure_tracing
 
@@ -296,7 +297,7 @@ async def _perform_retrieval(
                 chunks.append(chunk_info)
 
         logger.info(
-            f"Knowledge base retrieval: query='{query}', "
+            f"Knowledge base retrieval: query='{redact_for_log(query)}', "
             f"results={len(chunks)}, "
             f"document_filter={document_uuids}"
         )

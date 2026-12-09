@@ -15,6 +15,7 @@ from api.constants import (
     SERIALIZE_LOG_OUTPUT,
 )
 from api.enums import Environment
+from api.services.call_privacy import redact_unstored_record
 from api.utils.worker import get_worker_id, is_worker_process
 
 # Track if logging has been initialized
@@ -53,6 +54,7 @@ def enrich_log_record(record):
 
     extra = record["extra"]
     extra["run_id"] = run_id_var.get()
+    redact_unstored_record(record)
 
     if record["level"].no < logging.ERROR:
         return

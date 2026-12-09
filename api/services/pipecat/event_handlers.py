@@ -8,6 +8,7 @@ from api.enums import PostHogEvent, WorkflowRunState
 from api.services.campaign.campaign_event_publisher import (
     notify_campaign_call_completed,
 )
+from api.services.call_privacy import scrub_gathered_context
 from api.services.campaign.circuit_breaker import circuit_breaker
 from api.services.configuration.run_model_configuration import (
     apply_pre_call_model_overrides,
@@ -93,6 +94,7 @@ def register_event_handlers(
     call_events_session=None,
     include_transcript_end_timestamps: bool = False,
     answer_supervisor=None,
+    store_call_artifacts: bool = True,
 ):
     """Register all event handlers for transport and task events.
 
@@ -102,6 +104,11 @@ def register_event_handlers(
         run_model_configuration: The call-scoped configuration the run was
             authorized with; the first agent runs on it unless the fetch
             patches it.
+
+        store_call_artifacts: False for a workflow that stores nothing about
+            its calls (``api/services/call_privacy.py``): no recording is
+            started, nothing is uploaded, and the run keeps only how the call
+            went and what it cost.
 
     Returns:
         In-memory recording buffers for use by other handlers.
@@ -213,13 +220,17 @@ def register_event_handlers(
             # fetch is the last thing that can change them, so this is the
             # first moment they are known.
             engine.finalize_initial_agent(visit_configuration)
-            try:
-                await db_client.update_workflow_run(
-                    workflow_run_id,
-                    initial_context={**engine._call_context_vars},
-                )
-            except Exception as e:
-                logger.error(f"Failed to persist call-start context: {e}")
+            # A call that is not stored keeps the context it was created with:
+            # the pre-call fetch can bring in what Harkbell knows about the
+            # caller, and none of that is written back onto the run.
+            if store_call_artifacts:
+                try:
+                    await db_client.update_workflow_run(
+                        workflow_run_id,
+                        initial_context={**engine._call_context_vars},
+                    )
+                except Exception as e:
+                    logger.error(f"Failed to persist call-start context: {e}")
 
             # Attach and activate the agent this call starts on. On a split
             # pipeline nothing can generate until this lands: an agent worker
@@ -261,7 +272,10 @@ def register_event_handlers(
     @transport.event_handler("on_client_connected")
     async def on_client_connected(_transport, _participant):
         logger.debug("In on_client_connected callback handler")
-        await audio_buffer.start_recording()
+        # Audio is only buffered while recording, so a call that is not stored
+        # never starts: no frame of it is held in memory, let alone written.
+        if store_call_artifacts:
+            await audio_buffer.start_recording()
         ready_state["client_connected"] = True
         await maybe_trigger_initial_response()
 
@@ -423,6 +437,10 @@ def register_event_handlers(
         # copy would only be a second, worse answer.
         await engine.finish_tool_calls()
         gathered_context = await engine.get_gathered_context()
+        if not store_call_artifacts:
+            # Tool arguments and results, extracted answers, and the caller's
+            # and agent's last turns (kept for tools) are what the caller said.
+            gathered_context = scrub_gathered_context(gathered_context)
 
         # Store disposition code in workflow for dynamic filtering
         disposition_code = gathered_context.get("mapped_call_disposition")
@@ -521,6 +539,8 @@ def register_event_handlers(
         logs_update: dict[str, object] = {}
         if not in_memory_logs_buffer.is_empty:
             try:
+                # With storage off the buffer never took the words in, so what
+                # it holds -- node transitions, latency -- is safe to keep.
                 feedback_events = in_memory_logs_buffer.get_events()
                 logs_update["realtime_feedback_events"] = feedback_events
                 logger.debug(
@@ -546,47 +566,53 @@ def register_event_handlers(
         # to cross a process/host boundary via temp files. Must complete
         # before the completion job is enqueued so QA and webhooks see the
         # artifacts in storage.
-        try:
-            mixed_audio_wav = None
-            user_audio_wav = None
-            bot_audio_wav = None
+        if not store_call_artifacts:
+            logger.info(
+                "This workflow does not store its calls "
+                "(store_call_artifacts=false), skipping audio and transcript"
+            )
+        else:
+            try:
+                mixed_audio_wav = None
+                user_audio_wav = None
+                bot_audio_wav = None
 
-            if not ENABLE_CALL_RECORDING_UPLOAD:
-                logger.info(
-                    "Call recording upload is disabled "
-                    "(ENABLE_CALL_RECORDING_UPLOAD=false), skipping audio upload"
+                if not ENABLE_CALL_RECORDING_UPLOAD:
+                    logger.info(
+                        "Call recording upload is disabled "
+                        "(ENABLE_CALL_RECORDING_UPLOAD=false), skipping audio upload"
+                    )
+                else:
+                    if not in_memory_audio_buffers.mixed.is_empty:
+                        mixed_audio_wav = await in_memory_audio_buffers.mixed.to_wav_bytes()
+                    else:
+                        logger.info("Audio buffer is empty, skipping upload")
+
+                    if not in_memory_audio_buffers.user.is_empty:
+                        user_audio_wav = await in_memory_audio_buffers.user.to_wav_bytes()
+                    else:
+                        logger.info("User audio buffer is empty, skipping upload")
+
+                    if not in_memory_audio_buffers.bot.is_empty:
+                        bot_audio_wav = await in_memory_audio_buffers.bot.to_wav_bytes()
+                    else:
+                        logger.info("Bot audio buffer is empty, skipping upload")
+
+                transcript_text = in_memory_logs_buffer.generate_transcript_text(
+                    include_end_timestamps=include_transcript_end_timestamps
                 )
-            else:
-                if not in_memory_audio_buffers.mixed.is_empty:
-                    mixed_audio_wav = await in_memory_audio_buffers.mixed.to_wav_bytes()
-                else:
-                    logger.info("Audio buffer is empty, skipping upload")
+                if not transcript_text:
+                    logger.info("No transcript events in logs buffer, skipping upload")
 
-                if not in_memory_audio_buffers.user.is_empty:
-                    user_audio_wav = await in_memory_audio_buffers.user.to_wav_bytes()
-                else:
-                    logger.info("User audio buffer is empty, skipping upload")
-
-                if not in_memory_audio_buffers.bot.is_empty:
-                    bot_audio_wav = await in_memory_audio_buffers.bot.to_wav_bytes()
-                else:
-                    logger.info("Bot audio buffer is empty, skipping upload")
-
-            transcript_text = in_memory_logs_buffer.generate_transcript_text(
-                include_end_timestamps=include_transcript_end_timestamps
-            )
-            if not transcript_text:
-                logger.info("No transcript events in logs buffer, skipping upload")
-
-            await upload_workflow_run_artifacts(
-                workflow_run_id,
-                mixed_audio_wav=mixed_audio_wav,
-                user_audio_wav=user_audio_wav,
-                bot_audio_wav=bot_audio_wav,
-                transcript_text=transcript_text,
-            )
-        except Exception as e:
-            logger.error(f"Error uploading call artifacts: {e}", exc_info=True)
+                await upload_workflow_run_artifacts(
+                    workflow_run_id,
+                    mixed_audio_wav=mixed_audio_wav,
+                    user_audio_wav=user_audio_wav,
+                    bot_audio_wav=bot_audio_wav,
+                    transcript_text=transcript_text,
+                )
+            except Exception as e:
+                logger.error(f"Error uploading call artifacts: {e}", exc_info=True)
 
         # Combined task: runs integrations (including QA), then calculates
         # cost (so QA token usage is captured in usage_info)
